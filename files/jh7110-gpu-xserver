@@ -1,0 +1,17 @@
+#!/bin/sh
+# X server command for LightDM (installed by jh7110-gpu-ubuntu).
+# On the GPU kernel the X server draws with the GPU (glamor: OpenGL on the PowerVR GPU through
+# Zink) and offers DRI3, so programs started with gpu-run can show GPU-rendered windows.
+# On any other kernel, or when /etc/jh7110-gpu/no-desktop-gpu exists, it is the normal X server.
+GPU=/dev/dri/by-path/platform-18000000.gpu-render
+case "$(uname -r)" in
+  *jh7110gpu*)
+    # the GPU driver is a module and may still be loading its firmware
+    i=0
+    while [ ! -e "$GPU" ] && [ $i -lt 20 ]; do sleep 0.5; i=$((i + 1)); done ;;
+esac
+if [ -e "$GPU" ] && [ -f /opt/jh7110-gpu/env.sh ] && [ ! -e /etc/jh7110-gpu/no-desktop-gpu ]; then
+  . /opt/jh7110-gpu/env.sh
+  exec /usr/bin/X -configdir /etc/X11/jh7110-gpu.conf.d "$@"
+fi
+exec /usr/bin/X "$@"

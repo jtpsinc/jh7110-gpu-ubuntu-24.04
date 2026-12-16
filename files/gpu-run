@@ -1,0 +1,7 @@
+#!/bin/sh
+# Run a program on the JH7110 GPU, with the Mesa in /opt/jh7110-gpu:  gpu-run glxgears
+[ $# -gt 0 ] || { echo "usage: gpu-run <program> [arguments]"; exit 1; }
+[ -e /dev/dri/by-path/platform-18000000.gpu-render ] ||
+  echo "gpu-run: the PowerVR GPU is not available (is the GPU kernel running?)" >&2
+. /opt/jh7110-gpu/env.sh
+exec "$@"
