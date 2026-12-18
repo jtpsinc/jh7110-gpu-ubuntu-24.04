@@ -1,0 +1,43 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: jtpsinc <111798548+jtpsinc@users.noreply.github.com>
+Date: Tue, 15 Dec 2026 21:11:13 -0600
+Subject: [PATCH 2/4] drm/bridge: starfive: jh7110-inno-hdmi: Enable I2S audio
+
+The JH7110's HDMI transmitter takes its audio from I2S TX0, which also
+drives the controller's "bclk" input. Turn on the I2S audio support of the
+inno-hdmi library, and allow #sound-dai-cells in the binding so that the
+controller can be used as a sound DAI.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../display/bridge/starfive,jh7110-inno-hdmi-controller.yaml   | 3 +++
+ drivers/gpu/drm/bridge/jh7110-inno-hdmi.c                      | 2 ++
+ 2 files changed, 5 insertions(+)
+
+diff --git a/Documentation/devicetree/bindings/display/bridge/starfive,jh7110-inno-hdmi-controller.yaml b/Documentation/devicetree/bindings/display/bridge/starfive,jh7110-inno-hdmi-controller.yaml
+index 2e933aa4c..c212f3d1a 100644
+--- a/Documentation/devicetree/bindings/display/bridge/starfive,jh7110-inno-hdmi-controller.yaml
++++ b/Documentation/devicetree/bindings/display/bridge/starfive,jh7110-inno-hdmi-controller.yaml
+@@ -45,6 +45,9 @@ properties:
+       Phandle to the dom_vout_syscon system controller, which holds the mux
+       selecting the DC8200 output that drives the HDMI transmitter.
+ 
++  '#sound-dai-cells':
++    const: 0
++
+   ports:
+     $ref: /schemas/graph.yaml#/properties/ports
+ 
+diff --git a/drivers/gpu/drm/bridge/jh7110-inno-hdmi.c b/drivers/gpu/drm/bridge/jh7110-inno-hdmi.c
+index 33d9fd3a6..42ffae805 100644
+--- a/drivers/gpu/drm/bridge/jh7110-inno-hdmi.c
++++ b/drivers/gpu/drm/bridge/jh7110-inno-hdmi.c
+@@ -262,6 +262,8 @@ static const struct inno_hdmi_plat_data stf_inno_hdmi_plat_data = {
+ 	.ops = &stf_inno_hdmi_plat_ops,
+ 	.reg_clk_source_tmds = true,
+ 	.supported_hdmi_ver = HDMI_VERSION_1_4,
++	/* From I2S TX0, which also provides the "bclk" input */
++	.i2s_audio = true,
+ };
+ 
+ static const struct of_device_id starfive_hdmi_controller_dt_ids[] = {

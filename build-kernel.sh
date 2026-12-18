@@ -1,6 +1,7 @@
 #!/bin/bash
 # Build the GPU kernel for the StarFive VisionFive 2 (JH7110) on Ubuntu 24.04: the HDMI kernel
-# from jh7110-hdmi-ubuntu-24.04 plus the PowerVR GPU patches.
+# from jh7110-hdmi-ubuntu-24.04 plus the PowerVR GPU patches and this project's own patches
+# (HDMI audio, display memory).
 # Runs on the board itself, as a normal user (no sudo). Takes about 7-8 hours on the JH7110.
 # Output: linux-image-*.deb (and headers/libc-dev packages) in $WORK.
 #
@@ -42,9 +43,12 @@ if [ ! -d linux/.git ]; then
   git clone --depth 1 --branch "$TAG" https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git linux
 fi
 cd linux
-if ! git rev-parse -q --verify refs/heads/jh7110-gpu >/dev/null; then
-  git checkout -q -b jh7110-gpu
-  for m in "$HDMI"/patches/*.mbx "$WORK"/patches-kernel/*.patch; do
+# The branch is named after this project's patch set, so a source tree prepared by an older version
+# of this script gets a fresh branch from $TAG instead of mixing old and new patches.
+BRANCH=jh7110-gpu-2
+if ! git rev-parse -q --verify "refs/heads/$BRANCH" >/dev/null; then
+  git checkout -q -b "$BRANCH" "$TAG"
+  for m in "$HDMI"/patches/*.mbx "$WORK"/patches-kernel/*.patch "$HERE"/patches/*.patch; do
     echo "== applying $(basename "$m")"
     git -c user.name=jh7110-gpu -c user.email=jh7110-gpu@localhost am -q "$m"
   done
@@ -59,7 +63,7 @@ if [ "${PREPARE_ONLY:-0}" = 1 ]; then
   echo "== prepared $WORK/linux for $(make -s LOCALVERSION= kernelrelease) (PREPARE_ONLY=1, not building)"
   exit 0
 fi
-PKGVER=$(make -s kernelversion | sed 's/-rc/~rc/')-1jh7110gpu
+PKGVER=$(make -s kernelversion | sed 's/-rc/~rc/')-2jh7110gpu
 echo "== building $(make -s LOCALVERSION= kernelrelease), started $(date)"
 # KBUILD_BUILD_USER/HOST keep this machine's user and host name out of the kernel's version string
 nice -n 5 make -j"$(nproc)" LOCALVERSION= KDEB_PKGVERSION="$PKGVER" DPKG_FLAGS=-d \

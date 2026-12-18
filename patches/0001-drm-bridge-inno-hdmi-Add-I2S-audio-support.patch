@@ -1,0 +1,368 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: jtpsinc <111798548+jtpsinc@users.noreply.github.com>
+Date: Tue, 15 Dec 2026 21:11:10 -0600
+Subject: [PATCH 1/4] drm/bridge: inno-hdmi: Add I2S audio support
+
+The Innosilicon HDMI transmitter has an I2S audio input, and this driver
+already defines its registers, but never sets them up.
+
+Add the HDMI audio bridge callbacks for platforms that feed the I2S input,
+selected by a new i2s_audio flag in the platform data; drm_bridge_connector
+then registers the generic HDMI codec. The register sequence follows
+StarFive's JH7110 vendor driver: standard I2S on the first data line,
+stereo, N and CTS written by software (from drm_hdmi_acr_get_n_cts()), and
+the AV_MUTE audio bit as the stream mute. The audio infoframe goes to the
+AAI packet buffer, as the AVI infoframe goes to its own.
+
+The audio registers are only written while the transmitter is on, and a
+modeset sets them up again for the new TMDS rate. Audio now stays muted
+after a modeset unless a stream is playing.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ drivers/gpu/drm/bridge/Kconfig     |   1 +
+ drivers/gpu/drm/bridge/inno-hdmi.c | 206 ++++++++++++++++++++++++++++-
+ include/drm/bridge/inno_hdmi.h     |   2 +
+ 3 files changed, 207 insertions(+), 2 deletions(-)
+
+diff --git a/drivers/gpu/drm/bridge/Kconfig b/drivers/gpu/drm/bridge/Kconfig
+index 9c2a37ac8..7e9ab7793 100644
+--- a/drivers/gpu/drm/bridge/Kconfig
++++ b/drivers/gpu/drm/bridge/Kconfig
+@@ -106,6 +106,7 @@ config DRM_INNO_HDMI
+ 	select DRM_DISPLAY_HELPER
+ 	select DRM_KMS_HELPER
+ 	select REGMAP_MMIO
++	select SND_SOC_HDMI_CODEC if SND_SOC
+ 
+ config DRM_ITE_IT6263
+ 	tristate "ITE IT6263 LVDS/HDMI bridge"
+diff --git a/drivers/gpu/drm/bridge/inno-hdmi.c b/drivers/gpu/drm/bridge/inno-hdmi.c
+index 5d0776f88..1b6db45c8 100644
+--- a/drivers/gpu/drm/bridge/inno-hdmi.c
++++ b/drivers/gpu/drm/bridge/inno-hdmi.c
+@@ -30,6 +30,8 @@
+ #include <drm/display/drm_hdmi_helper.h>
+ #include <drm/display/drm_hdmi_state_helper.h>
+ 
++#include <sound/hdmi-codec.h>
++
+ #define DDC_SEGMENT_ADDR		0x30
+ 
+ #define HDMI_SCL_RATE			(100 * 1000)
+@@ -149,6 +151,7 @@ enum {
+ 	CTS_SOURCE_EXTERNAL = 1,
+ };
+ 
++#define m_CTS_SOURCE			BIT(7)
+ #define v_CTS_SOURCE(n)			((n) << 7)
+ 
+ enum {
+@@ -164,6 +167,7 @@ enum {
+ 	AUDIO_SOURCE_SPDIF = 1,
+ };
+ 
++#define m_AUDIO_SOURCE			(3 << 3)
+ #define v_AUDIO_SOURCE(n)		((n) << 3)
+ 
+ #define v_MCLK_ENABLE(n)		((n) << 2)
+@@ -175,6 +179,7 @@ enum {
+ 	MCLK_512FS = 3,
+ };
+ 
++#define m_MCLK_RATIO			(3 << 0)
+ #define v_MCLK_RATIO(n)			(n)
+ 
+ #define AUDIO_SAMPLE_RATE		0x37
+@@ -198,6 +203,7 @@ enum {
+ 	I2S_CHANNEL_7_8 = 0xf
+ };
+ 
++#define m_I2S_CHANNEL			(0xf << 2)
+ #define v_I2S_CHANNEL(n)		((n) << 2)
+ 
+ enum {
+@@ -206,6 +212,7 @@ enum {
+ 	I2S_RIGHT_JUSTIFIED = 2,
+ };
+ 
++#define m_I2S_MODE			(3 << 0)
+ #define v_I2S_MODE(n)			(n)
+ 
+ #define AUDIO_I2S_MAP			0x39
+@@ -402,6 +409,15 @@ struct inno_hdmi {
+ 	struct inno_hdmi_i2c *i2c;
+ 	struct i2c_adapter *ddc;
+ 	const struct inno_hdmi_plat_data *plat_data;
++
++	/*
++	 * Audio state, shared by the modeset and the audio callbacks. The
++	 * audio registers are only written while the transmitter is on.
++	 */
++	struct mutex audio_lock;
++	unsigned long long tmds_char_rate;	/* 0 while the output is off */
++	unsigned int audio_sample_rate;		/* 0 when no stream is set up */
++	bool audio_muted;
+ };
+ 
+ enum {
+@@ -637,6 +653,161 @@ static int inno_hdmi_bridge_write_hdmi_infoframe(struct drm_bridge *bridge,
+ 	return 0;
+ }
+ 
++/*
++ * The audio infoframe callbacks run with audio_lock held, from
++ * inno_hdmi_setup() or from the audio callbacks below. While the output is
++ * off they only let the helper keep the frame: inno_hdmi_setup() writes it
++ * when the output comes on.
++ */
++static int inno_hdmi_bridge_clear_audio_infoframe(struct drm_bridge *bridge)
++{
++	struct inno_hdmi *hdmi = bridge_to_inno_hdmi(bridge);
++	int i;
++
++	if (!hdmi->tmds_char_rate)
++		return 0;
++
++	hdmi_writeb(hdmi, HDMI_CONTROL_PACKET_BUF_INDEX, INFOFRAME_AAI);
++	for (i = 0; i < HDMI_MAXIMUM_INFO_FRAME_SIZE; i++)
++		hdmi_writeb(hdmi, HDMI_CONTROL_PACKET_ADDR + i, 0);
++
++	return 0;
++}
++
++static int inno_hdmi_bridge_write_audio_infoframe(struct drm_bridge *bridge,
++						  const u8 *buffer, size_t len)
++{
++	struct inno_hdmi *hdmi = bridge_to_inno_hdmi(bridge);
++	size_t i;
++
++	if (len > HDMI_MAXIMUM_INFO_FRAME_SIZE)
++		return -EINVAL;
++
++	if (!hdmi->tmds_char_rate)
++		return 0;
++
++	hdmi_writeb(hdmi, HDMI_CONTROL_PACKET_BUF_INDEX, INFOFRAME_AAI);
++	for (i = 0; i < len; i++)
++		hdmi_writeb(hdmi, HDMI_CONTROL_PACKET_ADDR + i, buffer[i]);
++
++	return 0;
++}
++
++static int inno_hdmi_audio_rate_code(unsigned int sample_rate)
++{
++	switch (sample_rate) {
++	case 32000:
++		return AUDIO_32K;
++	case 44100:
++		return AUDIO_441K;
++	case 48000:
++		return AUDIO_48K;
++	case 88200:
++		return AUDIO_882K;
++	case 96000:
++		return AUDIO_96K;
++	case 176400:
++		return AUDIO_1764K;
++	case 192000:
++		return AUDIO_192K;
++	default:
++		return -EINVAL;
++	}
++}
++
++/*
++ * Set up the I2S input and the audio clock regeneration for the current
++ * stream and TMDS rate. As in StarFive's JH7110 driver: standard I2S on the
++ * first data line, and N and CTS written by software rather than measured.
++ * The MCLK enable bit is left as it is. Called with audio_lock held.
++ */
++static void inno_hdmi_audio_config(struct inno_hdmi *hdmi)
++{
++	unsigned int n, cts;
++
++	drm_hdmi_acr_get_n_cts(hdmi->tmds_char_rate, hdmi->audio_sample_rate,
++			       &n, &cts);
++
++	hdmi_modb(hdmi, HDMI_AUDIO_CTRL1,
++		  m_CTS_SOURCE | m_AUDIO_SOURCE | m_MCLK_RATIO,
++		  v_CTS_SOURCE(CTS_SOURCE_EXTERNAL) |
++		  v_AUDIO_SOURCE(AUDIO_SOURCE_IIS) |
++		  v_MCLK_RATIO(MCLK_256FS));
++	hdmi_writeb(hdmi, AUDIO_SAMPLE_RATE,
++		    inno_hdmi_audio_rate_code(hdmi->audio_sample_rate));
++	hdmi_modb(hdmi, AUDIO_I2S_MODE, m_I2S_CHANNEL | m_I2S_MODE,
++		  v_I2S_CHANNEL(I2S_CHANNEL_1_2) | v_I2S_MODE(I2S_STANDARD));
++	hdmi_writeb(hdmi, AUDIO_I2S_MAP, 0x00);
++
++	hdmi_writeb(hdmi, AUDIO_N_H, (n >> 16) & 0x0f);
++	hdmi_writeb(hdmi, AUDIO_N_M, (n >> 8) & 0xff);
++	hdmi_writeb(hdmi, AUDIO_N_L, n & 0xff);
++	hdmi_writeb(hdmi, HDMI_AUDIO_CTS_H, (cts >> 16) & 0x0f);
++	hdmi_writeb(hdmi, HDMI_AUDIO_CTS_M, (cts >> 8) & 0xff);
++	hdmi_writeb(hdmi, HDMI_AUDIO_CTS_L, cts & 0xff);
++}
++
++static int inno_hdmi_bridge_audio_prepare(struct drm_bridge *bridge,
++					  struct drm_connector *connector,
++					  struct hdmi_codec_daifmt *fmt,
++					  struct hdmi_codec_params *hparms)
++{
++	struct inno_hdmi *hdmi = bridge_to_inno_hdmi(bridge);
++
++	if (fmt->fmt != HDMI_I2S || fmt->bit_clk_provider ||
++	    fmt->frame_clk_provider) {
++		dev_err(hdmi->dev,
++			"only I2S clocked by the I2S controller is supported\n");
++		return -EINVAL;
++	}
++
++	if (hparms->channels > 2 ||
++	    inno_hdmi_audio_rate_code(hparms->sample_rate) < 0) {
++		dev_err(hdmi->dev, "unsupported audio: %d channels at %d Hz\n",
++			hparms->channels, hparms->sample_rate);
++		return -EINVAL;
++	}
++
++	guard(mutex)(&hdmi->audio_lock);
++
++	hdmi->audio_sample_rate = hparms->sample_rate;
++	if (hdmi->tmds_char_rate)
++		inno_hdmi_audio_config(hdmi);
++
++	return drm_atomic_helper_connector_hdmi_update_audio_infoframe(connector,
++								       &hparms->cea);
++}
++
++static void inno_hdmi_bridge_audio_shutdown(struct drm_bridge *bridge,
++					    struct drm_connector *connector)
++{
++	struct inno_hdmi *hdmi = bridge_to_inno_hdmi(bridge);
++
++	guard(mutex)(&hdmi->audio_lock);
++
++	drm_atomic_helper_connector_hdmi_clear_audio_infoframe(connector);
++	hdmi->audio_sample_rate = 0;
++	hdmi->audio_muted = true;
++	if (hdmi->tmds_char_rate)
++		hdmi_modb(hdmi, HDMI_AV_MUTE, m_AUDIO_MUTE, v_AUDIO_MUTE(1));
++}
++
++static int inno_hdmi_bridge_audio_mute_stream(struct drm_bridge *bridge,
++					      struct drm_connector *connector,
++					      bool enable, int direction)
++{
++	struct inno_hdmi *hdmi = bridge_to_inno_hdmi(bridge);
++
++	guard(mutex)(&hdmi->audio_lock);
++
++	hdmi->audio_muted = enable;
++	if (hdmi->tmds_char_rate)
++		hdmi_modb(hdmi, HDMI_AV_MUTE, m_AUDIO_MUTE,
++			  v_AUDIO_MUTE(enable));
++
++	return 0;
++}
++
+ static int inno_hdmi_config_video_csc(struct inno_hdmi *hdmi,
+ 				      struct drm_connector *connector,
+ 				      struct drm_display_mode *mode)
+@@ -791,6 +962,8 @@ static int inno_hdmi_setup(struct inno_hdmi *hdmi, struct drm_atomic_commit *sta
+ 
+ 	info = &connector->display_info;
+ 
++	guard(mutex)(&hdmi->audio_lock);
++
+ 	/* Mute video and audio output */
+ 	hdmi_modb(hdmi, HDMI_AV_MUTE, m_AUDIO_MUTE | m_VIDEO_BLACK,
+ 		  v_AUDIO_MUTE(1) | v_VIDEO_MUTE(1));
+@@ -800,6 +973,9 @@ static int inno_hdmi_setup(struct inno_hdmi *hdmi, struct drm_atomic_commit *sta
+ 
+ 	inno_hdmi_config_video_timing(hdmi, &new_crtc_state->adjusted_mode);
+ 
++	/* Lets the audio infoframe through in the update below */
++	hdmi->tmds_char_rate = new_conn_state->hdmi.tmds_char_rate;
++
+ 	inno_hdmi_config_video_csc(hdmi, connector, &new_crtc_state->adjusted_mode);
+ 
+ 	drm_atomic_helper_connector_hdmi_update_infoframes(connector, state);
+@@ -812,9 +988,13 @@ static int inno_hdmi_setup(struct inno_hdmi *hdmi, struct drm_atomic_commit *sta
+ 	 */
+ 	inno_hdmi_i2c_init(hdmi, new_conn_state->hdmi.tmds_char_rate);
+ 
+-	/* Unmute video and audio output */
++	/* CTS follows the TMDS rate: set the audio up again for the new mode */
++	if (hdmi->audio_sample_rate)
++		inno_hdmi_audio_config(hdmi);
++
++	/* Unmute video, and audio unless no stream is playing */
+ 	hdmi_modb(hdmi, HDMI_AV_MUTE, m_AUDIO_MUTE | m_VIDEO_BLACK,
+-		  v_AUDIO_MUTE(0) | v_VIDEO_MUTE(0));
++		  v_AUDIO_MUTE(hdmi->audio_muted) | v_VIDEO_MUTE(0));
+ 
+ 	inno_hdmi_power_up(hdmi, new_conn_state->hdmi.tmds_char_rate);
+ 
+@@ -901,6 +1081,10 @@ static void inno_hdmi_bridge_atomic_disable(struct drm_bridge *bridge,
+ 	struct inno_hdmi *hdmi = bridge_to_inno_hdmi(bridge);
+ 	const struct inno_hdmi_plat_ops *plat_ops = hdmi->plat_data->ops;
+ 
++	/* From here on the audio callbacks leave the registers alone */
++	scoped_guard(mutex, &hdmi->audio_lock)
++		hdmi->tmds_char_rate = 0;
++
+ 	if (plat_ops && plat_ops->disable)
+ 		plat_ops->disable(hdmi->dev);
+ 
+@@ -919,6 +1103,11 @@ static const struct drm_bridge_funcs inno_hdmi_bridge_funcs = {
+ 	.hdmi_write_avi_infoframe = inno_hdmi_bridge_write_avi_infoframe,
+ 	.hdmi_clear_hdmi_infoframe = inno_hdmi_bridge_clear_hdmi_infoframe,
+ 	.hdmi_write_hdmi_infoframe = inno_hdmi_bridge_write_hdmi_infoframe,
++	.hdmi_clear_audio_infoframe = inno_hdmi_bridge_clear_audio_infoframe,
++	.hdmi_write_audio_infoframe = inno_hdmi_bridge_write_audio_infoframe,
++	.hdmi_audio_prepare = inno_hdmi_bridge_audio_prepare,
++	.hdmi_audio_shutdown = inno_hdmi_bridge_audio_shutdown,
++	.hdmi_audio_mute_stream = inno_hdmi_bridge_audio_mute_stream,
+ 	.mode_valid = inno_hdmi_bridge_mode_valid,
+ };
+ 
+@@ -1123,6 +1312,11 @@ struct inno_hdmi *inno_hdmi_probe(struct platform_device *pdev,
+ 	hdmi->dev = dev;
+ 	hdmi->plat_data = plat_data;
+ 
++	ret = devm_mutex_init(dev, &hdmi->audio_lock);
++	if (ret)
++		return ERR_PTR(ret);
++	hdmi->audio_muted = true;
++
+ 	/*
+ 	 * On platforms where the controller shares a register space with
+ 	 * other blocks, the parent owns the regmap. Otherwise map our own
+@@ -1172,6 +1366,14 @@ struct inno_hdmi *inno_hdmi_probe(struct platform_device *pdev,
+ 	hdmi->bridge.supported_hdmi_ver = plat_data->supported_hdmi_ver ?:
+ 					  HDMI_VERSION_1_2;
+ 
++	if (plat_data->i2s_audio) {
++		/* drm_bridge_connector registers the HDMI codec */
++		hdmi->bridge.ops |= DRM_BRIDGE_OP_HDMI_AUDIO;
++		hdmi->bridge.hdmi_audio_dev = dev;
++		hdmi->bridge.hdmi_audio_max_i2s_playback_channels = 2;
++		hdmi->bridge.hdmi_audio_dai_port = -1;
++	}
++
+ 	hdmi->bridge.ddc = inno_hdmi_i2c_adapter(hdmi);
+ 	if (IS_ERR(hdmi->bridge.ddc))
+ 		return ERR_CAST(hdmi->bridge.ddc);
+diff --git a/include/drm/bridge/inno_hdmi.h b/include/drm/bridge/inno_hdmi.h
+index 89a38f260..1d1f8287e 100644
+--- a/include/drm/bridge/inno_hdmi.h
++++ b/include/drm/bridge/inno_hdmi.h
+@@ -37,6 +37,8 @@ struct inno_hdmi_plat_data {
+ 	bool reg_clk_source_tmds;
+ 	/* HDMI version the integration supports; HDMI 1.2 if left unset. */
+ 	enum hdmi_version supported_hdmi_ver;
++	/* An I2S controller feeds the audio input: register an HDMI codec. */
++	bool i2s_audio;
+ };
+ 
+ struct inno_hdmi *inno_hdmi_bind(struct platform_device *pdev,

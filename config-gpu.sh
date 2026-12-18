@@ -17,3 +17,9 @@ cfg --enable STARFIVE_STARLINK_CACHE
 
 # The PowerVR (drm/imagination) driver, as a module
 cfg --module DRM_POWERVR
+
+# Ubuntu's initramfs loads raid456, which loads async_tx. With ASYNC_TX_DMA, async_tx claims every
+# shareable DMA channel at load time (dmaengine_get), so the I2S and PWM-DAC sound drivers and the
+# crypto engine get none and never probe. Without it, RAID parity is computed by the CPU, as it
+# already is on this board, which has no DMA engine that offloads it.
+cfg --disable ASYNC_TX_DMA
