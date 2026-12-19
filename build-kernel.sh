@@ -1,7 +1,6 @@
 #!/bin/bash
 # Build the GPU kernel for the StarFive VisionFive 2 (JH7110) on Ubuntu 24.04: the HDMI kernel
-# from jh7110-hdmi-ubuntu-24.04 plus the PowerVR GPU patches and this project's own patches
-# (HDMI audio, display memory).
+# from jh7110-hdmi-ubuntu-24.04 (which includes HDMI audio) plus the PowerVR GPU patches.
 # Runs on the board itself, as a normal user (no sudo). Takes about 7-8 hours on the JH7110.
 # Output: linux-image-*.deb (and headers/libc-dev packages) in $WORK.
 #
@@ -48,7 +47,7 @@ cd linux
 BRANCH=jh7110-gpu-2
 if ! git rev-parse -q --verify "refs/heads/$BRANCH" >/dev/null; then
   git checkout -q -b "$BRANCH" "$TAG"
-  for m in "$HDMI"/patches/*.mbx "$WORK"/patches-kernel/*.patch "$HERE"/patches/*.patch; do
+  for m in "$HDMI"/patches/*.mbx "$WORK"/patches-kernel/*.patch; do
     echo "== applying $(basename "$m")"
     git -c user.name=jh7110-gpu -c user.email=jh7110-gpu@localhost am -q "$m"
   done

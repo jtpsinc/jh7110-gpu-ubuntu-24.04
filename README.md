@@ -5,11 +5,10 @@ nor its Mesa can use it. This project builds the missing pieces on the board its
 them **next to** what is already there:
 
 - a **GPU kernel**: the HDMI kernel from
-  [jh7110-hdmi-ubuntu-24.04](https://github.com/jtpsinc/jh7110-hdmi-ubuntu-24.04) plus 15
-  community patches (the GPU in the device tree, PowerVR driver fixes, and a workaround for the
-  JH7110's non-coherent memory) and 4 of this project's own (**sound over HDMI**, and a more
-  reliable display-memory reservation). It gets its own GRUB entry; the HDMI kernel stays the
-  default.
+  [jh7110-hdmi-ubuntu-24.04](https://github.com/jtpsinc/jh7110-hdmi-ubuntu-24.04) (with its
+  sound over HDMI) plus 15 community patches (the GPU in the device tree, PowerVR driver fixes,
+  and a workaround for the JH7110's non-coherent memory). It gets its own GRUB entry; the HDMI
+  kernel stays the default.
 - **Mesa 26.3** with the PowerVR **Vulkan** driver and **OpenGL / OpenGL ES through Zink**
   (OpenGL on top of Vulkan), installed in `/opt/jh7110-gpu` only. Ubuntu's own Mesa is untouched.
 - the GPU firmware from Imagination, and the **`gpu-run`** command that starts a program with the
@@ -17,8 +16,8 @@ them **next to** what is already there:
 
 With the GPU kernel running, the X server of the
 [desktop](https://github.com/jtpsinc/jh7110-desktop-ubuntu-24.04) draws with the GPU, and programs
-started with `gpu-run` get hardware OpenGL and Vulkan in normal windows. The GPU kernel also
-plays sound through the HDMI cable, which the HDMI kernel doesn't; see [HDMI audio](#hdmi-audio).
+started with `gpu-run` get hardware OpenGL and Vulkan in normal windows. Sound through the HDMI
+cable works on the GPU kernel as on the HDMI kernel; see [HDMI audio](#hdmi-audio).
 
 > **Very experimental.** Mesa calls this GPU unsupported (you have to set
 > `PVR_I_WANT_A_BROKEN_VULKAN_DRIVER=1` to use it) and its Vulkan driver is not conformant. The
@@ -41,9 +40,9 @@ jh7110-desktop-ubuntu-24.04 at 2560×1440@60.
 | Desktop | ✅ the X server draws with the GPU (glamor); the switch back to CPU drawing works too, see [The desktop](#the-desktop) |
 | Desktop programs not started with `gpu-run` | unchanged: they still use Ubuntu's Mesa, which draws on the CPU |
 | HDMI audio | ✅ stereo, 16 and 32 bit, 48 and 32 kHz, through a Samsung monitor's speakers; the desktop's volume control works with PipeWire, see [HDMI audio](#hdmi-audio) |
-| Headphone jack (PWM-DAC), crypto engine | ✅ their drivers now probe too (they got no DMA channels before, see [What goes into the kernel](#what-goes-into-the-kernel)); the jack's sound card plays, but wasn't listened to |
-| Display memory | ✅ the 512 MiB display-memory pool is reserved on every boot (before, a boot sometimes got only 32 MiB and the desktop came up at the wrong size) |
-| HDMI kernel | ✅ unchanged: its device tree has no GPU, so X starts the normal way (the same path as the tested CPU-drawing switch) |
+| Headphone jack (PWM-DAC), crypto engine | ✅ their drivers now probe too (they got no DMA channels before, see the [HDMI project](https://github.com/jtpsinc/jh7110-hdmi-ubuntu-24.04#what-goes-into-the-kernel)); the jack's sound card plays, but wasn't listened to |
+| Display memory | ✅ the full 512 MiB display-memory pool on every test boot since the fix (before, a boot sometimes got only 32 MiB and the desktop came up at the wrong size) |
+| HDMI kernel | ✅ still works next to this project: its device tree has no GPU, so X starts the normal way and draws on the CPU |
 | Kernel build script | ✅ `PREPARE_ONLY=1` gives the same source tree and config as the tested kernel |
 | Known problems | see [Known problems](#known-problems) |
 
@@ -59,7 +58,8 @@ the `cardN` numbers are not guaranteed.
 
 ## What goes into the kernel
 
-The HDMI kernel's source (Linux v7.4-rc7 plus the HDMI project's patches) plus 15 patches from
+The HDMI kernel's source (Linux v7.4-rc7 plus the HDMI project's patches, which include HDMI audio
+and the display-memory fix) plus 15 patches from
 **[Opvolger/linux-drm-jh7110](https://github.com/Opvolger/linux-drm-jh7110)** at commit
 `b8ffb01`. That repository has no license file, so the patches are **not copied** here: the build
 downloads them and checks each one against [`patches.sha256`](patches.sha256).
@@ -73,22 +73,10 @@ downloads them and checks each one against [`patches.sha256`](patches.sha256).
 | 0035 | Icenowy Zheng | power up the BXE-4-32's internal blocks (rascal and dust) through `RGX_CR_POWER_EVENT` |
 | 0043 | Bas Magré | run the GPU at 594 MHz |
 
-Then this project's own 4 patches, in [`patches/`](patches) and applied last:
-
-| Patch | What it does |
-|---|---|
-| 0001 | `inno-hdmi` bridge driver: **I2S audio input**. It registers an HDMI audio codec through the DRM bridge connector (so the monitor's audio capabilities come from its EDID), programs the transmitter's audio registers (I2S, a 256 × fs master clock, the N/CTS clock regeneration values), sends the audio infoframe, and mutes the audio when no stream plays. The register sequence follows StarFive's vendor driver |
-| 0002 | turns it on for the JH7110's HDMI controller |
-| 0003 | VisionFive 2 device tree: a sound card, *StarFive-HDMI*, that links the I2S TX0 controller to the HDMI controller, with I2S TX0 providing the clocks. I2S TX0 runs from the board's 12.288 MHz audio master clock, which comes in on GPIO4 (as in StarFive's vendor device tree); mainline never routed that pin, so without it I2S TX0 has no clock and playback stops with an I/O error |
-| 0004 | lets the 512 MiB display-memory (CMA) pool go anywhere in the first 2 GiB instead of exactly 0x70000000–0x8fffffff. With `RANDOMIZE_BASE` the kernel sometimes lands inside that window; the reservation then failed and the desktop got the 32 MiB default pool, too small for 2560×1440 |
-
 The kernel config is the HDMI project's (Ubuntu's config plus its `config.sh`) plus
-[`config-gpu.sh`](config-gpu.sh). In practice the only differences from the HDMI kernel's config
-are `ERRATA_SIFIVE_XPBMTUC=y` (the PowerVR driver is already a module there), the version suffix
-`-jh7110gpu`, and **`ASYNC_TX_DMA` off**: Ubuntu's initramfs loads the RAID modules, and with that
-option they claim every DMA channel at boot, so the I2S and PWM-DAC sound drivers and the crypto
-engine got none and never started. RAID parity is then computed by the CPU, as it already was (the
-JH7110 has no DMA engine that can do it). At boot the kernel log shows `Using XPbmtUC bit 32`.
+[`config-gpu.sh`](config-gpu.sh). In practice the only difference from the HDMI kernel's config is
+`ERRATA_SIFIVE_XPBMTUC=y` (the PowerVR driver is already a module there) and the version suffix
+`-jh7110gpu`. At boot the kernel log shows `Using XPbmtUC bit 32`.
 
 ## What goes into Mesa
 
@@ -133,7 +121,8 @@ Both put their packages in `~/jh7110-gpu-build/`. `build-kernel.sh` expects the 
 next to this one (set `HDMI=<folder>` otherwise). To check the patches and the config before the
 long build, run it once with `PREPARE_ONLY=1`. The other settings are at the top of each script.
 
-**Updating from an earlier version** (one without HDMI audio): `git pull`, then run
+**Updating from an earlier version** (one without HDMI audio): `git pull` in **both** this
+project and the HDMI project (the build takes the audio patches from there), then run
 `build-kernel.sh` again and `sudo ./install.sh` as below. The script starts a fresh source branch
 for the new patches in the same source folder, and the new package (version `-2jh7110gpu`)
 replaces the old one. Mesa doesn't need rebuilding.
@@ -214,29 +203,11 @@ Delete that file to switch back. `gpu-run` keeps working either way.
 
 ## HDMI audio
 
-On the GPU kernel the board has two sound cards: **StarFive-HDMI** (the monitor's speakers, or
-its headphone jack) and **StarFive-PWMDAC-Sound-Card** (the board's own headphone jack). Check
-with `aplay -l`, and play a spoken left/right test straight to HDMI with
-
-```sh
-speaker-test -D hw:StarFiveHDMI -c 2 -r 48000 -t wav -l 1
-```
-
-This works from a desktop session, or as a member of the `audio` group. Start with the monitor's
-volume low: there is no hardware volume control, and this test plays at full level.
-
-For the desktop's volume control and for sound from programs (a web browser, a video player) the
-desktop needs a sound server. The
-[desktop project](https://github.com/jtpsinc/jh7110-desktop-ubuntu-24.04) installs PipeWire,
-names the two outputs *HDMI* and *Headphone jack*, and makes HDMI the default.
-
-Limits:
-
-- stereo only, at 48 or 32 kHz (16 or 32 bit). PipeWire converts other rates, such as 44.1 kHz,
-  to 48 kHz.
-- only the VisionFive 2 gets the HDMI sound card: other JH7110 boards may not bring the audio
-  master clock in on GPIO4. Tested on a v1.3B.
-- the HDMI kernel doesn't have it.
+The GPU kernel has the HDMI project's sound over HDMI: two sound cards, **StarFive-HDMI** and
+**StarFive-PWMDAC-Sound-Card** (the board's own headphone jack). How to test it, its limits, and
+the desktop's volume control are described in the
+[HDMI project](https://github.com/jtpsinc/jh7110-hdmi-ubuntu-24.04#hdmi-audio). The first HDMI
+audio tests were done on this kernel.
 
 ## Known problems
 
@@ -252,9 +223,6 @@ Limits:
   Vulkan implementation` for every Vulkan program. Both are expected.
 - GNOME Web and other desktop programs keep using the CPU (Ubuntu's Mesa doesn't know this GPU).
   Starting them with `gpu-run` is untested.
-- While sound plays, the kernel log shows `dw_axi_dmac_platform 16050000.dma-controller:
-  apb_regs not initialized`. It is harmless: it shows for the board's headphone jack too, which
-  plays normally.
 
 ## Notes
 
