@@ -24,6 +24,12 @@ cable works on the GPU kernel as on the HDMI kernel; see [HDMI audio](#hdmi-audi
 > kernel patches are not in mainline Linux, and others using them have seen GPU hangs and board
 > resets under heavy load. Keep the HDMI kernel as the default and expect rough edges.
 
+**Why not Ubuntu 26.04?** It only runs on newer RISC-V processors (the RVA23 profile), which the
+JH7110 is not, so 24.04 is the newest Ubuntu LTS for this board. Ubuntu supports it with security
+updates until May 2029, and the kernel built here (7.4-rc7) is newer than the 7.0 that 26.04 was
+released with. Don't run `do-release-upgrade`; see
+[the details](https://github.com/jtpsinc/jh7110-hdmi-ubuntu-24.04#why-ubuntu-2404-and-not-2604).
+
 ## Status
 
 Tested on a VisionFive 2 **v1.3B** (8 GB), Ubuntu 24.04.5, with the XFCE desktop from
