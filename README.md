@@ -46,6 +46,26 @@ jh7110-desktop-ubuntu-24.04 at 2560×1440@60.
 | Kernel build script | ✅ `PREPARE_ONLY=1` gives the same source tree and config as the tested kernel |
 | Known problems | see [Known problems](#known-problems) |
 
+## Try the GPU on the desktop
+
+After installing and booting the GPU kernel, open a terminal in XFCE. With `mesa-utils` and `vulkan-tools` installed, compare the two renderers and launch the rotating cube.
+
+```sh
+glxinfo -B | grep 'OpenGL renderer'
+gpu-run glxinfo -B | grep 'OpenGL renderer'
+gpu-run vkcube
+```
+
+The second line should identify Zink on PowerVR. If it still shows `llvmpipe`, the CPU is drawing the scene. Close the cube window to finish.
+
+```mermaid
+flowchart LR
+    A[OpenGL app] --> Z[Zink]
+    Z --> V[PowerVR Vulkan driver]
+    B[vkcube] --> V
+    V --> K[GPU kernel] --> G[BXE-4-32]
+```
+
 ## How it fits together
 
 On the JH7110 the display controller and the GPU are two separate devices with two separate
