@@ -47,6 +47,7 @@ jh7110-desktop-ubuntu-24.04 at 2560×1440@60.
 | Desktop programs not started with `gpu-run` | unchanged: they still use Ubuntu's Mesa, which draws on the CPU |
 | HDMI audio | ✅ stereo, 16 and 32 bit, 48 and 32 kHz, through a Samsung monitor's speakers; the desktop's volume control works with PipeWire, see [HDMI audio](#hdmi-audio) |
 | Headphone jack (PWM-DAC), crypto engine | ✅ their drivers now probe too (they got no DMA channels before, see the [HDMI project](https://github.com/jtpsinc/jh7110-hdmi-ubuntu-24.04#what-goes-into-the-kernel)); the jack's sound card plays, but wasn't listened to |
+| Hardware video decoding (H.264, H.265) | ⚠️ experimental, as a separate project for this kernel: see [jh7110-video-ubuntu-24.04](https://github.com/jtpsinc/jh7110-video-ubuntu-24.04). Install it again after running this project's `install.sh`, which puts its own device tree back |
 | Display memory | ✅ the full 512 MiB display-memory pool on every test boot since the fix (before, a boot sometimes got only 32 MiB and the desktop came up at the wrong size) |
 | HDMI kernel | ✅ still works next to this project: its device tree has no GPU, so X starts the normal way and draws on the CPU |
 | Kernel build script | ✅ `PREPARE_ONLY=1` gives the same source tree and config as the tested kernel |
